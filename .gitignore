@@ -1,0 +1,15 @@
+# OpenTofu
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# Secrets: never commit
+*.pem
+*.key
+*license*
+kubeconfig*
+.env*
