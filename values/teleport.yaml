@@ -1,0 +1,104 @@
+# Helm values for the teleport-cluster chart. Its version is in cluster/argocd.tf.
+
+# Teleport's identity. It can't be changed later without starting over.
+clusterName: teleport.cert.trentonvanderwert.com
+# This EKS cluster's name inside Teleport.
+kubeClusterName: cert-teleport
+
+enterprise: true
+licenseSecretName: license
+
+# "standalone" only means "no cloud storage preset". Storage is set below, and
+# nothing is kept in the cluster.
+chartMode: standalone
+persistence:
+  enabled: false
+
+# Everything (web, tsh, SSH, Kubernetes, tunnels) on port 443.
+proxyListenerMode: multiplex
+
+# Sign-in through Keycloak by default: deploy/keycloak.yaml. Local sign-in stays
+# on for one break-glass admin, created by hand (README). It always needs MFA.
+authentication:
+  type: oidc
+  connectorName: keycloak
+  localAuth: true
+  secondFactors: [otp, webauthn]
+
+# The check runs before Argo creates the Secrets it mounts, so a first install
+# would hang on it.
+validateConfigOnDeploy: false
+
+highAvailability:
+  replicaCount: 2
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  certManager:
+    enabled: true
+    issuerName: letsencrypt
+    issuerKind: ClusterIssuer
+
+auth:
+  teleportConfig:
+    teleport:
+      storage:
+        type: postgresql
+        region: us-east-1
+        # Postgres allows 100 connections in total, shared with Keycloak. Each
+        # auth pod uses at most 10 per database, plus one for the change feed.
+        conn_string: postgresql://teleport@pg.cnpg.cert.internal:5432/teleport_backend?sslmode=verify-full&sslcert=/etc/postgres/tls.crt&sslkey=/etc/postgres/tls.key&sslrootcert=/etc/postgres/ca.crt&pool_max_conns=10
+        # Audit events are kept for a year (Teleport's default).
+        audit_events_uri:
+          - postgresql://teleport@pg.cnpg.cert.internal:5432/teleport_audit?sslmode=verify-full&sslcert=/etc/postgres/tls.crt&sslkey=/etc/postgres/tls.key&sslrootcert=/etc/postgres/ca.crt&pool_max_conns=10
+        # disablesse: use the bucket's own encryption instead of KMS.
+        audit_sessions_uri: s3://cert-teleport-recordings-321051512565/records?region=us-east-1&disablesse=true
+  extraVolumes:
+    - name: postgres
+      secret:
+        secretName: postgres
+  extraVolumeMounts:
+    - name: postgres
+      mountPath: /etc/postgres
+      readOnly: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+proxy:
+  # Nothing in front of the proxy sends PROXY headers, so refuse them.
+  proxyProtocol: "off"
+  annotations:
+    service:
+      # The wildcard is for applications behind Teleport.
+      external-dns.kubernetes.io/hostname: teleport.cert.trentonvanderwert.com,*.teleport.cert.trentonvanderwert.com
+      service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+      service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+      service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+      # Teleport sees and logs the visitor's address.
+      service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true
+  # Layer 4: TLS passes through to the proxy pods.
+  service:
+    type: LoadBalancer
+    spec:
+      loadBalancerClass: service.k8s.aws/nlb
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+# Manages Teleport's own settings from Kubernetes resources (deploy/keycloak.yaml).
+operator:
+  enabled: true
+  installCRDs: always
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi

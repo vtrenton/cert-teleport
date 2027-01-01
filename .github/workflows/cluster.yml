@@ -1,0 +1,89 @@
+# The cert-teleport cluster (cluster/). Everything inside it is deployed by Argo CD.
+#
+# Only through a pull request: the plan is posted on the PR, and merging to
+# master applies it after approval on the production environment. There is no
+# manual run on purpose. Switching the cluster off is a PR too.
+name: cluster
+
+on:
+  # No path filter: "plan" is a required check, and a skipped one blocks the PR.
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+    paths: ["cluster/**", ".github/workflows/cluster.yml"]
+
+permissions: {}
+
+# Plans and applies queue separately, so a new PR can't push an apply that is
+# waiting for approval out of the queue. The state lock keeps them apart.
+concurrency:
+  group: cluster-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TOFU_VERSION: 1.13.11
+
+defaults:
+  run:
+    working-directory: cluster
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::321051512565:role/cert-teleport-ci-plan
+          aws-region: ${{ env.AWS_REGION }}
+      - run: tofu fmt -check -recursive
+      - run: tofu init -input=false -lockfile=readonly
+      - id: plan
+        run: |
+          set -o pipefail
+          tofu plan -input=false -no-color -lock-timeout=5m 2>&1 | tee plan.txt
+      - name: Comment plan on the PR
+        if: always() && steps.plan.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          OUTCOME: ${{ steps.plan.outcome }}
+        run: |
+          {
+            echo "### cert-teleport cluster plan: ${OUTCOME}"
+            echo '```'
+            tail -c 60000 plan.txt
+            echo '```'
+          } > comment.md
+          gh pr comment "$PR" --body-file comment.md
+
+  apply:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::321051512565:role/cert-teleport-ci-apply
+          aws-region: ${{ env.AWS_REGION }}
+      - run: tofu init -input=false -lockfile=readonly
+      - run: tofu apply -input=false -no-color -auto-approve -lock-timeout=5m
