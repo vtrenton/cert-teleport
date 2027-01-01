@@ -1,0 +1,71 @@
+# Restarts the auth pods once a month, one at a time. Teleport reads its
+# Postgres certificate only at startup, and cert-cnpg renews it 60 days before
+# it expires, so a monthly restart always picks the new one up in time.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: restart-auth
+  namespace: teleport
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: restart-auth
+  namespace: teleport
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [teleport-auth]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: restart-auth
+  namespace: teleport
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: restart-auth
+subjects:
+  - kind: ServiceAccount
+    name: restart-auth
+    namespace: teleport
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: restart-auth
+  namespace: teleport
+spec:
+  schedule: "0 9 1 * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      template:
+        spec:
+          serviceAccountName: restart-auth
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: kubectl
+              image: registry.k8s.io/kubectl:v1.37.4
+              args: [rollout, restart, deployment/teleport-auth]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi

@@ -1,0 +1,26 @@
+# Sign-in through Keycloak, realm "cert". The Teleport operator creates the
+# connector. Users need a verified email: it becomes their Teleport username.
+apiVersion: resources.teleport.dev/v3
+kind: TeleportOIDCConnector
+metadata:
+  name: keycloak
+  namespace: teleport
+  annotations:
+    # After the operator and its CRDs.
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  display: Keycloak
+  issuer_url: https://keycloak.cert.trentonvanderwert.com/realms/cert
+  client_id: teleport
+  client_secret: secret://keycloak-oidc/client_secret
+  redirect_url:
+    - https://teleport.cert.trentonvanderwert.com/v1/webapi/oidc/callback
+  pkce_mode: enabled
+  # Teleport's built-in roles. Anyone outside this group can't sign in.
+  claims_to_roles:
+    - claim: groups
+      value: teleport-admins
+      roles:
+        - access
+        - editor
+        - auditor
